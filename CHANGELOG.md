@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2
+
+- Add `version: "2.1.2"` to `GET /api/health` and add clean `204 No Content` `/favicon.ico` route carrying full security headers.
+- Add `SECURITY.md`, GitHub Actions CI badge, live Reference Worker link, and local `pnpm dev` quickstart instructions in `README.md`.
+- Align version `2.1.2` across `package.json`, `README.md`, `CHANGELOG.md`, `public/index.html`, `src/index.ts`, `src/github-release.ts`, and `tests/e2e.test.mjs`.
+
 ## 2.1.1
 
 - Route all Cloudflare Workers static assets through security-header middleware (`[assets] run_worker_first = true`) with `public/_headers` fallback (`Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`).

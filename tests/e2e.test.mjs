@@ -80,7 +80,7 @@ function resolveWranglerLaunch() {
   };
 }
 
-test('zerofiat-base-checkout-kit v2.1.1 MIT + ERC-1271 Smart Wallet + Durable Object Lock + Playwright UI', async () => {
+test('zerofiat-base-checkout-kit v2.1.2 MIT + ERC-1271 Smart Wallet + Durable Object Lock + Playwright UI', async () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const privateJwk = privateKey.export({ format: 'jwk' });
   const publicSpkiB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -266,7 +266,7 @@ test('zerofiat-base-checkout-kit v2.1.1 MIT + ERC-1271 Smart Wallet + Durable Ob
   });
 
   // 2. Mock Archive server (ephemeral port)
-  const mockZipBytes = Buffer.from('PK\x03\x04zerofiat-base-checkout-kit-v2.1.1-verified-payload');
+  const mockZipBytes = Buffer.from('PK\x03\x04zerofiat-base-checkout-kit-v2.1.2-verified-payload');
   const expectedZipSha256 = createHash('sha256').update(mockZipBytes).digest('hex');
   const releaseServer = createServer((_req, res) => {
     res.writeHead(200, {
@@ -371,6 +371,11 @@ test('zerofiat-base-checkout-kit v2.1.1 MIT + ERC-1271 Smart Wallet + Durable Ob
     assert.equal(indexRedirectRes.headers.get('referrer-policy'), 'no-referrer');
     assert.ok(indexRedirectRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
 
+    const faviconRes = await fetch(`${baseUrl}/favicon.ico`);
+    assert.equal(faviconRes.status, 204);
+    assert.equal(faviconRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(faviconRes.headers.get('x-content-type-options'), 'nosniff');
+
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
     assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
@@ -378,6 +383,7 @@ test('zerofiat-base-checkout-kit v2.1.1 MIT + ERC-1271 Smart Wallet + Durable Ob
     assert.ok(healthRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
 
     const healthJson = await healthRes.json();
+    assert.equal(healthJson.version, '2.1.2');
     assert.equal(healthJson.durableObjectLockBound, true);
     assert.equal(healthJson.unlimitedFreeMit, true);
     assert.deepEqual(healthJson.smartWalletSupport, ['EOA', 'ERC-1271', 'EIP-6492']);

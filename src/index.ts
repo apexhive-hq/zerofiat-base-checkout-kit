@@ -14,6 +14,8 @@ import type {
 
 export { TxClaimLockDO };
 
+const WORKER_VERSION = '2.1.2';
+
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 const ZERO_EVM_ADDR = '0x0000000000000000000000000000000000000000';
@@ -344,6 +346,7 @@ app.use('/api/*', async (c, next) => {
 app.get('/api/health', (c) => {
   return c.json({
     ok: true,
+    version: WORKER_VERSION,
     service: c.env.PRODUCT_ID || 'zerofiat-base-checkout-kit',
     brand: c.env.BRAND_NAME || 'ApexHive Labs',
     chainId: parsePositiveInt(c.env.BASE_CHAIN_ID, 8453, 1),
@@ -1109,6 +1112,10 @@ app.get('/api/download', async (c) => {
       licenseToken: grant.licenseToken ?? null
     }
   });
+});
+
+app.get('/favicon.ico', (c) => {
+  return c.body(null, 204);
 });
 
 app.all('*', async (c) => {

@@ -1,6 +1,10 @@
-# `zerofiat-base-checkout-kit` (`v2.1.1`) — ApexHive Labs
+# `zerofiat-base-checkout-kit` (`v2.1.2`) — ApexHive Labs
+
+[![CI](https://github.com/apexhive-hq/zerofiat-base-checkout-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/apexhive-hq/zerofiat-base-checkout-kit/actions/workflows/ci.yml)
 
 > **Non-custodial Base USDC payment verification with EOA + Smart Wallet (`ERC-1271` / `EIP-6492`) signature proofs, Cloudflare Durable Object atomic anti-replay locks (`TxClaimLockDO`), and portable Ed25519 receipt certificates.**
+
+- **Reference Worker:** [https://zerofiat-base-checkout-kit.apexhive-hq.workers.dev](https://zerofiat-base-checkout-kit.apexhive-hq.workers.dev)
 
 ---
 
@@ -91,6 +95,14 @@ pnpm run typecheck
 pnpm test
 ```
 
+To run the local Worker + checkout demo UI (`http://127.0.0.1:4120`):
+
+```bash
+cp .dev.vars.example .dev.vars
+node scripts/gen-dev-keys.mjs   # copy printed Ed25519 keys + set PAY_TO_EVM_ADDRESS in .dev.vars
+pnpm dev
+```
+
 Customize `wrangler.toml` before deploying (the worker fails closed with `500 SERVER_MISCONFIGURED` if `PAY_TO_EVM_ADDRESS` is left as a placeholder):
 
 1. Set `PAY_TO_EVM_ADDRESS` in `wrangler.toml` (or `.dev.vars` locally) to your own `0x`-prefixed Base Mainnet receive address.
@@ -124,6 +136,7 @@ wrangler deploy
 
 ---
 
-## License
+## License & Security
 
-MIT License. Support contact: `apexhive.hq@proton.me`.
+- **Security Policy:** See [SECURITY.md](SECURITY.md) for responsible disclosure (`apexhive.hq@proton.me`).
+- **License:** MIT License. Support contact: `apexhive.hq@proton.me`.

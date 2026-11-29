@@ -11,7 +11,7 @@ export async function streamReleaseOrPublicCertificate(input: {
     try {
       const publicRes = await fetch(input.publicArchiveUrl, {
         method: 'GET',
-        headers: { 'User-Agent': 'ApexHive-ZeroFiat-Worker/2.1' },
+        headers: { 'User-Agent': 'ApexHive-ZeroFiat-Worker/2.1.2' },
         redirect: 'follow',
         signal: AbortSignal.timeout(4000)
       });

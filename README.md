@@ -1,4 +1,4 @@
-# `zerofiat-base-checkout-kit` (`v2.1.0`) — ApexHive Labs
+# `zerofiat-base-checkout-kit` (`v2.1.1`) — ApexHive Labs
 
 > **Non-custodial Base USDC payment verification with EOA + Smart Wallet (`ERC-1271` / `EIP-6492`) signature proofs, Cloudflare Durable Object atomic anti-replay locks (`TxClaimLockDO`), and portable Ed25519 receipt certificates.**
 
@@ -30,28 +30,50 @@
 
 ## Verification Endpoints
 
-Verify Base Mainnet USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) transfers directly to **your** `merchantAddress` with atomic single-use anti-replay locks (`409 TX_ALREADY_CLAIMED` on replays by default) and per-merchant GMV tracking:
+Verify Base Mainnet USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) transfers directly to **your** `merchantAddress` with atomic single-use anti-replay locks (`409 TX_ALREADY_CLAIMED` on replays by default) and per-merchant GMV tracking.
+
+> **Important (`PAY_TO_EVM_ADDRESS` vs Third-Party Merchants):** Unauthenticated `consumeOnce: false` reads are only permitted for third-party `merchantAddress` values. Unauthenticated `/api/hosted/verify` requests targeting the worker's own `PAY_TO_EVM_ADDRESS` **always require a signed server challenge (`nonce` + `signature`) even when `consumeOnce: false`** (otherwise returning `403 HOST_MERCHANT_SIGNATURE_REQUIRED`), unless a valid `HOSTED_API_TOKEN` is supplied or `ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO="true"` is explicitly enabled.
+
+### 1. Third-Party (Non-Host) `merchantAddress`
 
 ```bash
-# 1. Check cumulative verified GMV for a merchantAddress (atomic DO read)
-curl https://your-worker.example.workers.dev/api/hosted/quota/0xYourMerchantAddress
+# Check cumulative verified GMV for a merchantAddress (atomic DO read)
+curl https://your-worker.example.workers.dev/api/hosted/quota/0xThirdPartyMerchantAddress
 
-# 2. Consume/lock a settled Base USDC transaction (strict single-use consumeOnce=true default)
-#    Requires either HOSTED_API_TOKEN (backend) OR a server-issued signed challenge (nonce + signature)
+# Read-only on-chain check against a non-host merchantAddress (consumeOnce: false — no lock, no GMV write)
+curl -X POST https://your-worker.example.workers.dev/api/hosted/verify \
+  -H "Content-Type: application/json" \
+  -d '{"txHash":"0x...","merchantAddress":"0xThirdPartyMerchantAddress","minAmountAtomic":"1000000","consumeOnce":false}'
+
+# Consume/lock a settled transaction (strict single-use consumeOnce=true default)
+# Requires either HOSTED_API_TOKEN (backend) OR a server-issued signed challenge (nonce + signature)
 curl -X POST https://your-worker.example.workers.dev/api/hosted/verify \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $HOSTED_API_TOKEN" \
-  -d '{"txHash":"0x...","merchantAddress":"0xYourMerchantAddress","minAmountAtomic":"1000000"}'
+  -d '{"txHash":"0x...","merchantAddress":"0xThirdPartyMerchantAddress","minAmountAtomic":"1000000"}'
+```
 
-# 3. Read-only on-chain status inspection (consumeOnce: false — never creates a lock or mutates GMV)
+### 2. Host `PAY_TO_EVM_ADDRESS` (Signed Challenge or Valid `HOSTED_API_TOKEN`)
+
+```bash
+# Option A: Backend server check against host PAY_TO_EVM_ADDRESS using HOSTED_API_TOKEN
+# (Accepts either `Authorization: Bearer $HOSTED_API_TOKEN` or `X-Hosted-Api-Key: $HOSTED_API_TOKEN`;
+#  omit `consumeOnce: false` for default single-use locking)
 curl -X POST https://your-worker.example.workers.dev/api/hosted/verify \
   -H "Content-Type: application/json" \
-  -d '{"txHash":"0x...","merchantAddress":"0xYourMerchantAddress","minAmountAtomic":"1000000","consumeOnce":false}'
+  -H "Authorization: Bearer $HOSTED_API_TOKEN" \
+  -d '{"txHash":"0x...","merchantAddress":"0xYourHostPayToAddress","minAmountAtomic":"1000000","consumeOnce":false}'
 
-# 4. Signed hosted verification (required when targeting the worker's own PAY_TO_EVM_ADDRESS)
+# Option B: Signed payer challenge (works without HOSTED_API_TOKEN; also use scope="checkout" for /api/verify)
+# Step 1: Request a single-use server challenge
 curl -X POST https://your-worker.example.workers.dev/api/challenge \
   -H "Content-Type: application/json" \
-  -d '{"txHash":"0x...","scope":"hosted","merchantAddress":"0xYourMerchantAddress"}'
+  -d '{"txHash":"0x...","scope":"hosted","merchantAddress":"0xYourHostPayToAddress"}'
+
+# Step 2: Sign the returned `message` with the payer EOA or Smart Wallet (ERC-1271 / EIP-6492), then submit nonce + signature:
+curl -X POST https://your-worker.example.workers.dev/api/hosted/verify \
+  -H "Content-Type: application/json" \
+  -d '{"txHash":"0x...","merchantAddress":"0xYourHostPayToAddress","minAmountAtomic":"1000000","nonce":"<nonce>","signature":"0x..."}'
 ```
 
 ---
@@ -95,9 +117,9 @@ wrangler deploy
 - **Anti-Griefing Hosted Locks & Atomic Durable Object State (`TxClaimLockDO`):**
   - Scoped claim keys (`hosted:<merchant>:<txHash>` vs `checkout:<txHash>`) prevent `/api/hosted/verify` from locking `/api/verify` claims.
   - Creating a single-use lock (`consumeOnce: true`, default returning `409 TX_ALREADY_CLAIMED` on replays) requires either a signed server-issued payer challenge (`nonce` + `signature`) or a valid `HOSTED_API_TOKEN`, blocking anonymous third-party Lock-Griefing DoS. Read-only `consumeOnce: false` checks never write locks or mutate GMV.
-  - Unauthenticated `/api/hosted/verify` calls targeting the host `PAY_TO_EVM_ADDRESS` are blocked (`403 HOST_MERCHANT_SIGNATURE_REQUIRED`) unless authenticated via a signed server nonce or explicit `ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO = "true"`.
+  - Unauthenticated `/api/hosted/verify` calls targeting the host `PAY_TO_EVM_ADDRESS` are blocked (`403 HOST_MERCHANT_SIGNATURE_REQUIRED`) even when `consumeOnce: false`, unless authenticated via a signed server nonce, a valid `HOSTED_API_TOKEN`, or explicit `ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO = "true"`.
   - Challenge nonces, download grant decrements (`remainingDownloads`), and per-merchant `hosted-gmv` counters all execute inside atomic `TxClaimLockDO` instances, eliminating KV eventual-consistency races.
-- **Strict CORS, Bounded Streams & Security Headers:** API mutating/verification routes reject disallowed cross-origin requests against `ALLOWED_ORIGINS` (same-origin default; `/api/health` kept minimal read-only). JSON bodies enforce the `32 KiB` limit via streaming byte counting before full buffering and reject `null`/non-object JSON with `400 INVALID_JSON`. Every Worker response sets `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- **Strict CORS, Bounded Streams & Security Headers:** API mutating/verification routes reject disallowed cross-origin requests against `ALLOWED_ORIGINS` (same-origin default; `/api/health` kept minimal read-only). JSON bodies enforce the `32 KiB` limit via streaming byte counting before full buffering and reject `null`/non-object JSON with `400 INVALID_JSON`. Both API responses and static HTML/CSS/JS assets (`public/_headers` + `[assets].run_worker_first`) set `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
 - **Challenge Nonce Retention & Failover:** Transient `502 RPC_UNAVAILABLE` and `403 INSUFFICIENT_CONFIRMATIONS` responses preserve challenge nonces for immediate retries, while `BASE_RPC_URLS` fails over across Base RPC endpoints on `429`/`5xx`/timeouts.
 
 ---

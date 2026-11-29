@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { verifyBaseUsdcTransfer } from './base-verifier.ts';
+import { DEFAULT_BASE_RPC_URLS, verifyBaseUsdcTransfer } from './base-verifier.ts';
 import { streamReleaseOrPublicCertificate } from './github-release.ts';
 import { signEd25519License } from './license-signer.ts';
 import { TxClaimLockDO } from './tx-lock-do.ts';
@@ -21,11 +21,6 @@ const ZERO_EVM_ADDR = '0x0000000000000000000000000000000000000000';
 const SIG_RE = /^0x(?:[0-9a-fA-F]{2}){32,8192}$/;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const MAX_JSON_BODY_BYTES = 32_768;
-const DEFAULT_BASE_RPC_URLS = [
-  'https://mainnet.base.org',
-  'https://base-rpc.publicnode.com',
-  'https://1rpc.io/base'
-];
 
 const CSP_POLICY = [
   "default-src 'none'",
@@ -123,6 +118,13 @@ export function parsePositiveInt(val: unknown, fallback: number, min = 1): numbe
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n < min) return Math.max(min, fallback);
   return n;
+}
+
+function formatAtomicUsdcExact(atomic: bigint): string {
+  const whole = atomic / 1_000_000n;
+  const frac = atomic % 1_000_000n;
+  if (frac === 0n) return whole.toString();
+  return `${whole.toString()}.${frac.toString().padStart(6, '0').replace(/0+$/, '')}`;
 }
 
 function getCheckoutAmountAtomic(env: Env): bigint {
@@ -375,7 +377,7 @@ app.get('/api/config', (c) => {
     checkoutDemo: {
       tier: 'standard',
       label: 'Standard Verification Attestation (Self-Hosted MIT Rail)',
-      usdc: String(Number(checkoutAtomic) / 1_000_000),
+      usdc: formatAtomicUsdcExact(checkoutAtomic),
       atomic: checkoutAtomic.toString()
     },
     supportEmail: 'apexhive.hq@proton.me',
@@ -492,12 +494,12 @@ app.post('/api/hosted/verify', async (c) => {
     );
   }
 
-  if (isHostMerchant && !allowUnauthHostPayTo && (!hasNonce || !hasSig)) {
+  if (isHostMerchant && !allowUnauthHostPayTo && !hasHostedToken && (!hasNonce || !hasSig)) {
     return c.json(
       {
         error: 'HOST_MERCHANT_SIGNATURE_REQUIRED',
         message:
-          'Targeting the host worker PAY_TO_EVM_ADDRESS on /api/hosted/verify requires a signed server-issued challenge (nonce + signature).'
+          'Targeting the host worker PAY_TO_EVM_ADDRESS on /api/hosted/verify requires a signed server-issued challenge (nonce + signature), or a valid HOSTED_API_TOKEN.'
       },
       403
     );
@@ -520,7 +522,7 @@ app.post('/api/hosted/verify', async (c) => {
     body.requireSignature === true ||
     hasNonce ||
     hasSig ||
-    (isHostMerchant && !allowUnauthHostPayTo);
+    (isHostMerchant && !allowUnauthHostPayTo && !hasHostedToken);
 
   let challengeRecord: ChallengeRecord | null = null;
   let challengeStub: ReturnType<typeof getChallengeStub> | null = null;

@@ -5,6 +5,13 @@ const ERC20_TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const STRICT_HEX_RE = /^0x[0-9a-fA-F]+$/;
 
+export const DEFAULT_BASE_RPC_URLS = [
+  'https://mainnet.base.org',
+  'https://base.drpc.org',
+  'https://base-rpc.publicnode.com',
+  'https://1rpc.io/base'
+];
+
 function parseStrictHexBigInt(val: unknown): bigint | null {
   if (typeof val !== 'string' || !STRICT_HEX_RE.test(val)) return null;
   return BigInt(val);
@@ -61,7 +68,7 @@ async function rpcCallSingle<T>(rpcUrl: string, method: string, params: unknown[
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(3500)
     });
   } catch (err) {
     throw new RpcUnavailableError(err instanceof Error ? err.message : 'RPC fetch failed');
@@ -82,6 +89,9 @@ async function rpcCallSingle<T>(rpcUrl: string, method: string, params: unknown[
     }
     throw new RpcUnavailableError(`RPC error: ${msg}`);
   }
+  if (!('result' in json)) {
+    throw new RpcUnavailableError('RPC response missing result field');
+  }
   return json.result as T;
 }
 
@@ -90,7 +100,7 @@ async function rpcCallWithFailover<T>(
   method: string,
   params: unknown[]
 ): Promise<T> {
-  let lastError: unknown;
+  const errors: string[] = [];
   for (const url of urls) {
     try {
       return await rpcCallSingle<T>(url, method, params);
@@ -98,12 +108,17 @@ async function rpcCallWithFailover<T>(
       if (err instanceof ContractRevertError) {
         throw err;
       }
-      lastError = err;
+      const host = (() => {
+        try {
+          return new URL(url).host;
+        } catch {
+          return 'rpc';
+        }
+      })();
+      errors.push(`${host}: ${err instanceof Error ? err.message : 'unknown'}`);
     }
   }
-  throw new RpcUnavailableError(
-    `All Base RPC endpoints failed: ${lastError instanceof Error ? lastError.message : 'unknown'}`
-  );
+  throw new RpcUnavailableError(`All Base RPC endpoints failed: ${errors.join(' | ')}`);
 }
 
 /**
@@ -183,7 +198,7 @@ export async function verifyBaseUsdcTransfer(input: {
       ? input.rpcUrls
       : input.rpcUrl
         ? [input.rpcUrl]
-        : ['https://mainnet.base.org'];
+        : DEFAULT_BASE_RPC_URLS;
 
   let receipt: RpcReceipt | null;
   let latestBlockHex: string;

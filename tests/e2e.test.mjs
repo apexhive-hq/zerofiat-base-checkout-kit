@@ -33,6 +33,19 @@ function makeTransferLog(tokenAddr, fromAddr, toAddr, atomicValue) {
   };
 }
 
+async function getFreePort() {
+  return await new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
 async function waitForServer(url, timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -67,7 +80,7 @@ function resolveWranglerLaunch() {
   };
 }
 
-test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable Object Lock + Playwright UI', async () => {
+test('zerofiat-base-checkout-kit v2.1.1 MIT + ERC-1271 Smart Wallet + Durable Object Lock + Playwright UI', async () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const privateJwk = privateKey.export({ format: 'jwk' });
   const publicSpkiB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -76,6 +89,8 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
   const attackerAcct = privateKeyToAccount(generatePrivateKey());
   const merchantAcct = privateKeyToAccount(generatePrivateKey());
   const otherMerchantAcct = privateKeyToAccount(generatePrivateKey());
+  const microMerchantAcct = privateKeyToAccount(generatePrivateKey());
+  const oneUsdcMerchantAcct = privateKeyToAccount(generatePrivateKey());
   const smartWalletAddr = '0x7777777777777777777777777777777777777777';
   const SMART_WALLET_SIG_VALID = '0x' + 'ab'.repeat(256);
   const SMART_WALLET_SIG_INVALID = '0x' + 'cd'.repeat(180);
@@ -90,6 +105,8 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
   const TX_WALLET_DEMO = '0x' + '56'.repeat(32);
   const TX_HOSTED_6K = '0x' + '78'.repeat(32);
   const TX_HOSTED_6K_TWO = '0x' + '9a'.repeat(32);
+  const TX_HOSTED_MICRO = '0x' + 'ab'.repeat(32);
+  const TX_HOSTED_ONE = '0x' + 'ac'.repeat(32);
 
   let headBlockHex = '0x65';
   let flakyHits = 0;
@@ -185,6 +202,24 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
         from: payerAcct.address,
         logs: [makeTransferLog(BASE_USDC, payerAcct.address, merchantAcct.address, 6_000_000_000n)]
       }
+    ],
+    [
+      TX_HOSTED_MICRO,
+      {
+        status: '0x1',
+        blockNumber: '0x64',
+        from: payerAcct.address,
+        logs: [makeTransferLog(BASE_USDC, payerAcct.address, microMerchantAcct.address, 1_000_001n)]
+      }
+    ],
+    [
+      TX_HOSTED_ONE,
+      {
+        status: '0x1',
+        blockNumber: '0x64',
+        from: payerAcct.address,
+        logs: [makeTransferLog(BASE_USDC, payerAcct.address, oneUsdcMerchantAcct.address, 1_000_000n)]
+      }
     ]
   ]);
 
@@ -231,7 +266,7 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
   });
 
   // 2. Mock Archive server (ephemeral port)
-  const mockZipBytes = Buffer.from('PK\x03\x04zerofiat-base-checkout-kit-v2.1.0-verified-payload');
+  const mockZipBytes = Buffer.from('PK\x03\x04zerofiat-base-checkout-kit-v2.1.1-verified-payload');
   const expectedZipSha256 = createHash('sha256').update(mockZipBytes).digest('hex');
   const releaseServer = createServer((_req, res) => {
     res.writeHead(200, {
@@ -246,8 +281,8 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
   const rpcPort = rpcServer.address().port;
   const releasePort = releaseServer.address().port;
 
-  // 3. Boot Wrangler local dev using local node_modules/.bin/wrangler
-  const wranglerPort = 4120;
+  // 3. Boot Wrangler local dev on an ephemeral free localhost port
+  const wranglerPort = await getFreePort();
   const baseUrl = `http://127.0.0.1:${wranglerPort}`;
   const wranglerStateDir = join(KIT_DIR, '.wrangler-state');
   const devVarsPath = join(KIT_DIR, '.dev.vars');
@@ -315,7 +350,27 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
       throw new Error(`${err.message}\nWrangler logs:\n${wranglerLogs.join('')}`);
     }
 
-    // 4. Health, Config & Strict Security Header checks
+    // 4. Health, Config, Static Asset & Strict Security Header checks
+    for (const staticPath of ['/', '/styles.css', '/app.js']) {
+      const staticRes = await fetch(`${baseUrl}${staticPath}`);
+      assert.equal(staticRes.status, 200, `Expected 200 for ${staticPath}`);
+      assert.equal(staticRes.headers.get('x-frame-options'), 'DENY', `Missing X-Frame-Options on ${staticPath}`);
+      assert.equal(staticRes.headers.get('x-content-type-options'), 'nosniff', `Missing nosniff on ${staticPath}`);
+      assert.equal(staticRes.headers.get('referrer-policy'), 'no-referrer', `Missing Referrer-Policy on ${staticPath}`);
+      assert.ok(
+        staticRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"),
+        `Missing CSP on ${staticPath}`
+      );
+    }
+
+    const indexRedirectRes = await fetch(`${baseUrl}/index.html`, { redirect: 'manual' });
+    assert.equal(indexRedirectRes.status, 307);
+    assert.equal(indexRedirectRes.headers.get('location'), '/');
+    assert.equal(indexRedirectRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(indexRedirectRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(indexRedirectRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.ok(indexRedirectRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
+
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
     assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
@@ -492,6 +547,40 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
     assert.equal(hHostUnauth.status, 403);
     assert.equal((await hHostUnauth.json()).error, 'HOST_MERCHANT_SIGNATURE_REQUIRED');
 
+    // Invalid Bearer targeting host PAY_TO_EVM_ADDRESS is rejected (403)
+    const hHostBadTok = await fetch(`${baseUrl}/api/hosted/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: 'Bearer wrong-token-0123456789'
+      },
+      body: JSON.stringify({
+        txHash: TX_STANDARD,
+        merchantAddress: PAY_TO,
+        minAmountAtomic: '1000000',
+        consumeOnce: false
+      })
+    });
+    assert.equal(hHostBadTok.status, 403);
+    assert.equal((await hHostBadTok.json()).error, 'HOST_MERCHANT_SIGNATURE_REQUIRED');
+
+    // Valid HOSTED_API_TOKEN (Bearer & X-Hosted-Api-Key) works against host PAY_TO_EVM_ADDRESS
+    const hHostTokenRead = await fetch(`${baseUrl}/api/hosted/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-hosted-api-key': HOSTED_TOKEN
+      },
+      body: JSON.stringify({
+        txHash: TX_STANDARD,
+        merchantAddress: PAY_TO,
+        minAmountAtomic: '1000000',
+        consumeOnce: false
+      })
+    });
+    assert.equal(hHostTokenRead.status, 200);
+    assert.equal((await hHostTokenRead.json()).consumed, false);
+
     // Unlimited GMV accumulation in atomic DO state -> 200 OK
     const h6kTwo = await fetch(`${baseUrl}/api/hosted/verify`, {
       method: 'POST',
@@ -505,6 +594,22 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
     const h6kTwoJson = await h6kTwo.json();
     assert.equal(h6kTwoJson.mode, 'free_mit');
     assert.equal(h6kTwoJson.gmvAtomic, '12000000000');
+
+    // Verify 1.000001 USDC & 1.00 USDC merchants for UI micro-unit precision checks
+    for (const [tx, mAddr, expectedAmt] of [
+      [TX_HOSTED_MICRO, microMerchantAcct.address, '1000001'],
+      [TX_HOSTED_ONE, oneUsdcMerchantAcct.address, '1000000']
+    ]) {
+      const mRes = await fetch(`${baseUrl}/api/hosted/verify`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${HOSTED_TOKEN}`
+        },
+        body: JSON.stringify({ txHash: tx, merchantAddress: mAddr, minAmountAtomic: expectedAmt })
+      });
+      assert.equal(mRes.status, 200);
+    }
 
     // 4d. Standard checkout claim + 3-download cap + same-payer re-claim + attacker block
     const chStd = await issueChallenge(TX_STANDARD);
@@ -629,11 +734,23 @@ test('zerofiat-base-checkout-kit v2.1 Free MIT + ERC-1271 Smart Wallet + Durable
         assert.equal(overflow, false, `Horizontal overflow at ${vp.name} (${vp.width}px)`);
 
         if (vp.name === 'desktop') {
+          await page.fill('#quota-address-input', oneUsdcMerchantAcct.address);
+          await page.click('#check-quota-btn');
+          await page.waitForFunction(
+            () => document.querySelector('#quota-result')?.textContent?.includes('1.00 USDC')
+          );
+
+          await page.fill('#quota-address-input', microMerchantAcct.address);
+          await page.click('#check-quota-btn');
+          await page.waitForFunction(
+            () => document.querySelector('#quota-result')?.textContent?.includes('1.000001 USDC')
+          );
+
           await page.fill('#quota-address-input', merchantAcct.address);
           await page.click('#check-quota-btn');
-          await page.waitForSelector('#quota-result:not([hidden])');
-          const quotaText = await page.locator('#quota-result').textContent();
-          assert.ok(quotaText?.includes('12,000.00 USDC'), `Expected GMV 12,000.00 USDC, got: ${quotaText}`);
+          await page.waitForFunction(
+            () => document.querySelector('#quota-result')?.textContent?.includes('12,000.00 USDC')
+          );
 
           assert.equal((await page.locator('#wallet-pay-btn').textContent())?.trim(), 'Pay 1 USDC with Wallet');
           await page.click('#wallet-pay-btn');

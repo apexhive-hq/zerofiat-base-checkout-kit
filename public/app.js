@@ -50,8 +50,10 @@
   function formatAtomicUsdc(atomicStr) {
     const val = BigInt(atomicStr || '0');
     const whole = val / 1_000_000n;
-    const cents = (val % 1_000_000n) / 10_000n;
-    return `${whole.toLocaleString('en-US')}.${cents.toString().padStart(2, '0')} USDC`;
+    const fracFull = (val % 1_000_000n).toString().padStart(6, '0');
+    const trimmed = fracFull.replace(/0+$/, '');
+    const decimals = trimmed.length <= 2 ? fracFull.slice(0, 2) : trimmed;
+    return `${whole.toLocaleString('en-US')}.${decimals} USDC`;
   }
 
   function showError(msg) {

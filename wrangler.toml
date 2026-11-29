@@ -6,6 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 [assets]
 directory = "./public"
 binding = "ASSETS"
+run_worker_first = true
 
 [[durable_objects.bindings]]
 name = "TX_CLAIM_LOCK"
@@ -26,7 +27,7 @@ PAY_TO_EVM_ADDRESS = "REPLACE_WITH_YOUR_EVM_ADDRESS"
 BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 BASE_CHAIN_ID = "8453"
 BASE_RPC_URL = "https://mainnet.base.org"
-BASE_RPC_URLS = "https://mainnet.base.org,https://base-rpc.publicnode.com,https://1rpc.io/base"
+BASE_RPC_URLS = "https://mainnet.base.org,https://base.drpc.org,https://base-rpc.publicnode.com,https://1rpc.io/base"
 CHECKOUT_AMOUNT_USDC_ATOMIC = "1000000"
 MIN_CONFIRMATIONS = "2"
 CHALLENGE_TTL_SECONDS = "300"

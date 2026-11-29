@@ -583,7 +583,84 @@ test('Hosted /api/hosted/verify blocks unauthenticated host PAY_TO_EVM_ADDRESS a
     );
     assert.equal(replayNonceRes.status, 403);
 
-    // 4. Explicit ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO='true' + HOSTED_API_TOKEN permits opt-in
+    // 4. Unauthenticated consumeOnce: false targeting host PAY_TO is still blocked (403)
+    const unauthReadHostRes = await app.request(
+      '/api/hosted/verify',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          txHash: txFlag,
+          merchantAddress: PAY_TO,
+          minAmountAtomic: '1000000',
+          consumeOnce: false
+        })
+      },
+      env
+    );
+    assert.equal(unauthReadHostRes.status, 403);
+    assert.equal((await unauthReadHostRes.json()).error, 'HOST_MERCHANT_SIGNATURE_REQUIRED');
+
+    // Invalid / short Bearer tokens against host PAY_TO still fail closed (403)
+    for (const badTok of ['short', 'wrong-hosted-token-0123456789abcdef']) {
+      const badTokRes = await app.request(
+        '/api/hosted/verify',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${badTok}`
+          },
+          body: JSON.stringify({
+            txHash: txFlag,
+            merchantAddress: PAY_TO,
+            minAmountAtomic: '1000000',
+            consumeOnce: false
+          })
+        },
+        env
+      );
+      assert.equal(badTokRes.status, 403);
+      assert.equal((await badTokRes.json()).error, 'HOST_MERCHANT_SIGNATURE_REQUIRED');
+    }
+
+    // 5. Valid HOSTED_API_TOKEN works against host PAY_TO for both consumeOnce: false and consumeOnce: true
+    const tokenReadHostRes = await app.request(
+      '/api/hosted/verify',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${HOSTED_TOKEN}`
+        },
+        body: JSON.stringify({
+          txHash: txFlag,
+          merchantAddress: PAY_TO,
+          minAmountAtomic: '1000000',
+          consumeOnce: false
+        })
+      },
+      env
+    );
+    assert.equal(tokenReadHostRes.status, 200);
+    assert.equal((await tokenReadHostRes.json()).consumed, false);
+
+    const tokenConsumeHostRes = await app.request(
+      '/api/hosted/verify',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${HOSTED_TOKEN}`
+        },
+        body: JSON.stringify({ txHash: txFlag, merchantAddress: PAY_TO, minAmountAtomic: '1000000' })
+      },
+      env
+    );
+    assert.equal(tokenConsumeHostRes.status, 200);
+    assert.equal((await tokenConsumeHostRes.json()).consumed, true);
+
+    // 6. Explicit ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO='true' + HOSTED_API_TOKEN also permits opt-in
     const optInEnv = baseEnv({
       TX_CLAIM_LOCK: lockNs,
       ALLOW_UNAUTHENTICATED_HOSTED_PAY_TO: 'true'
@@ -596,7 +673,11 @@ test('Hosted /api/hosted/verify blocks unauthenticated host PAY_TO_EVM_ADDRESS a
           'content-type': 'application/json',
           Authorization: `Bearer ${HOSTED_TOKEN}`
         },
-        body: JSON.stringify({ txHash: txFlag, merchantAddress: PAY_TO, minAmountAtomic: '1000000' })
+        body: JSON.stringify({
+          txHash: '0x' + '73'.repeat(32),
+          merchantAddress: PAY_TO,
+          minAmountAtomic: '1000000'
+        })
       },
       optInEnv
     );
@@ -1164,4 +1245,120 @@ test('TxClaimLockDO schedules alarms on challenge/download creation and alarm() 
   storageMap.set('grant', { ...storageMap.get('grant'), expiresAtMs: Date.now() - 1000 });
   await doInst.alarm();
   assert.equal(storageMap.has('grant'), false);
+});
+
+test('Static HTML/ASSETS responses enforce CSP, X-Frame-Options, nosniff, and Referrer-Policy', async () => {
+  const env = baseEnv({
+    ASSETS: {
+      async fetch() {
+        return new Response('<!DOCTYPE html><html><body>OK</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' }
+        });
+      }
+    }
+  });
+  const htmlRes = await app.request('https://worker.example.com/', { method: 'GET' }, env);
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer');
+  assert.ok(htmlRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
+  assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8');
+});
+
+test('Multi-RPC failover recovers cleanly across 429, 502, 503, and timeouts for both receipt and eth_call', async () => {
+  const smartWalletAddr = '0x7777777777777777777777777777777777777777';
+  const smartSigValid = '0x' + 'ab'.repeat(256);
+  const txHash = '0x' + 'f3'.repeat(32);
+  const rpcUrls = [
+    'https://rpc-429.example',
+    'https://rpc-502.example',
+    'https://rpc-503.example',
+    'https://rpc-timeout.example',
+    'https://rpc-ok.example'
+  ];
+
+  const hits = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    hits.push(u);
+    if (u.includes('rpc-429')) return new Response('rate limited', { status: 429 });
+    if (u.includes('rpc-502')) return new Response('bad gateway', { status: 502 });
+    if (u.includes('rpc-503')) return new Response('unavailable', { status: 503 });
+    if (u.includes('rpc-timeout')) throw new DOMException('The operation timed out.', 'TimeoutError');
+
+    const req = JSON.parse(String(init.body));
+    if (req.method === 'eth_blockNumber') {
+      return Response.json({ jsonrpc: '2.0', id: req.id, result: '0x65' });
+    }
+    if (req.method === 'eth_call') {
+      return Response.json({ jsonrpc: '2.0', id: req.id, result: BOOL_TRUE_HEX });
+    }
+    return Response.json({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        status: '0x1',
+        blockNumber: '0x64',
+        logs: [makeLog(BASE_USDC, smartWalletAddr, PAY_TO, 1_000_000n)]
+      }
+    });
+  };
+
+  try {
+    const res = await verifyBaseUsdcTransfer({
+      rpcUrls,
+      txHash,
+      expectedUsdcContract: BASE_USDC,
+      expectedPayTo: PAY_TO,
+      requiredAtomicAmount: 1_000_000n,
+      minConfirmations: 2,
+      challengeMessage: 'failover-msg',
+      signature: smartSigValid
+    });
+    assert.equal(res.ok, true);
+    assert.ok(hits.some((h) => h.includes('rpc-429')));
+    assert.ok(hits.some((h) => h.includes('rpc-502')));
+    assert.ok(hits.some((h) => h.includes('rpc-503')));
+    assert.ok(hits.some((h) => h.includes('rpc-timeout')));
+    assert.ok(hits.some((h) => h.includes('rpc-ok')));
+
+    // When all endpoints fail, 502 message preserves EVERY failing host reason separated by " | "
+    const allFail = await verifyBaseUsdcTransfer({
+      rpcUrls: rpcUrls.slice(0, 4),
+      txHash,
+      expectedUsdcContract: BASE_USDC,
+      expectedPayTo: PAY_TO,
+      requiredAtomicAmount: 1_000_000n,
+      minConfirmations: 2,
+      requireSignature: false
+    });
+    assert.equal(allFail.ok, false);
+    if (!allFail.ok) {
+      assert.equal(allFail.status, 502);
+      assert.equal(allFail.error, 'RPC_UNAVAILABLE');
+      assert.ok(allFail.message.includes('rpc-429.example'));
+      assert.ok(allFail.message.includes('rpc-502.example'));
+      assert.ok(allFail.message.includes('rpc-503.example'));
+      assert.ok(allFail.message.includes('rpc-timeout.example'));
+      assert.ok(allFail.message.includes(' | '));
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('/api/config formats checkoutDemo.usdc via exact BigInt math without Number precision loss', async () => {
+  const bigEnv = baseEnv({ CHECKOUT_AMOUNT_USDC_ATOMIC: '9007199254740993000001' });
+  const bigRes = await app.request('/api/config', {}, bigEnv);
+  assert.equal(bigRes.status, 200);
+  const bigJson = await bigRes.json();
+  assert.equal(bigJson.checkoutDemo.usdc, '9007199254740993.000001');
+  assert.equal(bigJson.checkoutDemo.atomic, '9007199254740993000001');
+
+  const fracEnv = baseEnv({ CHECKOUT_AMOUNT_USDC_ATOMIC: '1500000' });
+  const fracJson = await (await app.request('/api/config', {}, fracEnv)).json();
+  assert.equal(fracJson.checkoutDemo.usdc, '1.5');
 });
